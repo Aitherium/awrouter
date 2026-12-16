@@ -25,6 +25,8 @@ Issues = "https://github.com/Aitherium/awrouter/issues"
 
 [project.scripts]
 awrouter = "awrouter.cli:main"
+# Backward-compatible CLI alias for existing callers invoking `aither-router`.
+aither-router = "awrouter.cli:main"
 
 [tool.setuptools]
 packages = ["awrouter", "awrouter.adapters"]
