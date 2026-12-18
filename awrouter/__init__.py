@@ -12,9 +12,12 @@ package, not to it.
 """
 
 from .cognitive import (
+    BRICK_ALIASES,
     COGNITIVE_BRICK_IDS,
+    COGNITIVE_BRICKS,
     attach_cognitive_route_hints,
     probe_cognitive_stack,
+    verify_imagined_futures,
 )
 from .failover import (
     LoadTracker,
@@ -42,7 +45,9 @@ from .routing import (
 from .wire import stream_completion
 
 __all__ = [
+    "BRICK_ALIASES",
     "Backend",
+    "COGNITIVE_BRICKS",
     "COGNITIVE_BRICK_IDS",
     "LoadTracker",
     "ModelSpec",
@@ -64,6 +69,7 @@ __all__ = [
     "probe_cognitive_stack",
     "route_marker",
     "stream_completion",
+    "verify_imagined_futures",
 ]
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"

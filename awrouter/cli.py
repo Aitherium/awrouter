@@ -18,7 +18,6 @@ import sys
 import urllib.request
 from typing import Any, Callable, Optional
 
-from .failover import LoadTracker
 from .registry import Backend, Registry
 from .resolver import (
     ModelSpec,
@@ -28,8 +27,8 @@ from .resolver import (
     TierMap,
     fit_context,
 )
-from .routing import PRIORITIES, normalize_priority, route_marker
-from .wire import stream_completion, unwrap_tool_calls
+from .routing import PRIORITIES
+from .wire import stream_completion
 
 #: Backend fields a config entry may set (health_url is the CLI's own probe).
 _BACKEND_KEYS = {
@@ -133,40 +132,17 @@ def _build_resolver(args: argparse.Namespace) -> Resolver:
 def effective_priority(asked: Optional[str], ceiling: str) -> str:
     """The priority a serve request gets: a client may LOWER its own
     priority, never raise it above the server's ``--max-priority``.
-
-    Priority decides who may take an interactive fallback, so it is set
-    server-side, as the fleet does; a body cannot claim ``user`` on its own.
     """
-    asked_name = normalize_priority(asked) if asked else ceiling
-    rank = PRIORITIES.index
-    return asked_name if rank(asked_name) >= rank(ceiling) else ceiling
+    from .server import effective_priority as _effective_priority
+
+    return _effective_priority(asked, ceiling)
 
 
 def _completion_from_events(events: list[dict[str, Any]], model: str, route: dict) -> dict:
     """Fold forwarded SSE events into one chat.completion body."""
-    for event in reversed(events):
-        if isinstance(event.get("aither_route"), dict):
-            route = event["aither_route"]
-            break
-    folded = unwrap_tool_calls(iter(events))
-    message: dict[str, Any] = {"role": "assistant", "content": folded["content"]}
-    if folded["tool_calls"]:
-        message["tool_calls"] = [
-            {"id": c["id"], "type": "function",
-             "function": {"name": c["name"], "arguments": c["arguments"]}}
-            for c in folded["tool_calls"]
-        ]
-    return {
-        "id": "chatcmpl-awrouter",
-        "object": "chat.completion",
-        "model": model,
-        "aither_route": route,
-        "choices": [{
-            "index": 0,
-            "message": message,
-            "finish_reason": "tool_calls" if folded["tool_calls"] else "stop",
-        }],
-    }
+    from .server import completion_from_events
+
+    return completion_from_events(events, model, route)
 
 
 def _cmd_resolve(args: argparse.Namespace) -> int:
@@ -197,7 +173,7 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def _cmd_backends(args: argparse.Namespace) -> int:
-    registry = _demo_registry()
+    registry = _build_resolver(args).registry
     snapshot = registry.snapshot()
     print(json.dumps(snapshot, indent=2) if args.json else json.dumps(snapshot))
     return 0
@@ -219,101 +195,21 @@ def _cmd_fit(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     try:
         import uvicorn  # type: ignore[import-not-found]
-        from fastapi import FastAPI, Request  # type: ignore[import-not-found]
+        import fastapi  # type: ignore[import-not-found]  # noqa: F401
     except ImportError as exc:
         print(f"serve needs the 'serve' extra: pip install 'awrouter[serve]' ({exc})")
         return 2
 
-    from fastapi.responses import (  # type: ignore[import-not-found]
-        JSONResponse,
-        StreamingResponse,
-    )
-    from starlette.concurrency import (
-        run_in_threadpool,  # type: ignore[import-not-found]
-    )
+    from .server import build_app
 
     resolver = _build_resolver(args)
-    registry = resolver.registry
-    #: In-flight per backend for this process. With Backend.max_concurrent it
-    #: is what makes a lane BUSY: a forwarded request holds its slot until done.
-    load = LoadTracker()
-    app = FastAPI(title="awrouter", version="0.1.0")
-
-    def refused(status: int, message: str, kind: str, route: dict) -> Any:
-        # Every response carries aither_route, a refusal included.
-        return JSONResponse(
-            status_code=status,
-            content={"error": {"message": message, "type": kind}, "aither_route": route},
-        )
-
-    def release(resolution: Any) -> None:
-        if resolution.reservation is not None:
-            load.release(resolution.reservation)
-
-    @app.get("/v1/models")
-    def models() -> dict:
-        return registry.snapshot()
-
-    async def chat(request: Request) -> Any:
-        body = await request.json()
-        model_id = str(body.get("model", ""))
-        try:
-            priority = effective_priority(body.get("priority"), args.max_priority)
-        except ValueError as exc:
-            return refused(400, str(exc), "invalid_request", route_marker(model_id, ""))
-        try:
-            resolution = resolver.resolve(
-                model_id, prompt_chars=len(json.dumps(body)), priority=priority, load=load
-            )
-        except RefusalError as exc:
-            return refused(503, str(exc), "refusal", exc.route)
-        route = resolution.route
-
-        if not args.forward:
-            release(resolution)
-            return {
-                "id": "chatcmpl-resolved",
-                "object": "chat.completion",
-                "model": resolution.model_id,
-                "backend": resolution.backend.id,
-                "aither_route": route,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}}],
-            }
-
-        payload = {k: v for k, v in body.items() if k != "priority"}
-        payload["stream"] = True
-        events = stream_completion(resolution.backend, payload, route=route, timeout=args.timeout)
-        streaming = bool(body.get("stream"))
-        try:
-            if streaming:
-                first = await run_in_threadpool(next, events, None)
-            else:
-                collected = await run_in_threadpool(list, events)
-        except Exception as exc:
-            release(resolution)
-            return refused(502, f"upstream {resolution.backend.id}: {exc}", "upstream", route)
-        if not streaming:
-            release(resolution)
-            return _completion_from_events(collected, resolution.model_id, route)
-
-        def relay() -> Any:
-            try:
-                if first is not None:
-                    yield f"data: {json.dumps(first)}\n\n"
-                    for event in events:
-                        yield f"data: {json.dumps(event)}\n\n"
-                yield "data: [DONE]\n\n"
-            finally:
-                release(resolution)
-
-        return StreamingResponse(relay(), media_type="text/event-stream")
-
-    # PEP 563 makes `Request` the STRING "Request", which FastAPI resolves against
-    # this module's globals, where the lazily imported class is absent: the body
-    # param then reads as a required query field and every POST was a 422.
-    chat.__annotations__["request"] = Request
-    app.post("/v1/chat/completions")(chat)
-
+    app = build_app(
+        resolver,
+        max_priority=args.max_priority,
+        forward=bool(args.forward),
+        timeout=float(args.timeout),
+        stream_fn=stream_completion,
+    )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -413,6 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     backends = sub.add_parser("backends", help="show the registry inventory")
     backends.add_argument("--json", action="store_true")
+    backends.add_argument("--config", help="router config JSON (default: the demo inventory)")
     backends.set_defaults(func=_cmd_backends)
 
     fit = sub.add_parser("fit", help="context-window fit check")
