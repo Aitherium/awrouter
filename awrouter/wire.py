@@ -10,6 +10,7 @@ not half-assembled fragments.
 from __future__ import annotations
 
 import json
+import os
 import urllib.request
 from typing import Any, Generator, Iterator, Optional
 
@@ -142,10 +143,24 @@ def stream_completion(
     """
     if route is not None and route.get("served_by"):
         payload = {**payload, "model": route["served_by"]}
+    upstream_model = backend.metadata.get("upstream_model_id") if backend.metadata else None
+    if isinstance(upstream_model, str) and upstream_model:
+        current_model = payload.get("model")
+        if not current_model or current_model in backend.aliases:
+            payload = {**payload, "model": upstream_model}
     body = json.dumps(payload).encode("utf-8")
     merged = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     merged.update(headers or {})
-    url = backend.base_url.rstrip("/") + "/v1/chat/completions"
+    has_auth = any(k.lower() == "authorization" for k in merged)
+    if not has_auth and backend.api_key_env:
+        token = os.environ.get(backend.api_key_env, "").strip()
+        if not token:
+            raise ValueError(
+                f"backend {backend.id!r} requires non-empty env var {backend.api_key_env!r}"
+            )
+        merged["Authorization"] = f"Bearer {token}"
+    base = backend.base_url.rstrip("/")
+    url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
     request = urllib.request.Request(url, data=body, headers=merged, method="POST")
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
         if route is None:

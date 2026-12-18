@@ -34,6 +34,16 @@ from .wire import stream_completion
 _BACKEND_KEYS = {
     "id", "base_url", "aliases", "capabilities", "context_window", "max_output_tokens",
     "cost_per_1k_input", "cost_per_1k_output", "latency_p50_ms", "max_concurrent",
+    "provider", "api_key_env", "metadata",
+}
+
+_LUMO_PROVIDER_KEYS = {
+    "base_url",
+    "api_key_env",
+    "models",
+    "live_probe",
+    "probe_timeout",
+    "max_concurrent",
 }
 
 
@@ -90,11 +100,39 @@ def _http_probe(url: str, timeout: float = 2.0) -> Callable[[], bool]:
     return probe
 
 
+def _register_config_providers(registry: Registry, providers: Any) -> None:
+    """Register declared built-in cloud providers from config (e.g. `lumo`)."""
+    if not providers:
+        return
+    if isinstance(providers, list):
+        items = [(str(name), {}) for name in providers]
+    elif isinstance(providers, dict):
+        items = [(str(name), cfg or {}) for name, cfg in providers.items()]
+    else:
+        raise ValueError("providers must be a list of names or a dict of name -> options")
+
+    from .adapters.lumo import LUMO_PROVIDER_ID, register_lumo
+
+    for name, opts in items:
+        key = name.strip().lower()
+        if key == LUMO_PROVIDER_ID:
+            if not isinstance(opts, dict):
+                raise ValueError("provider 'lumo' options must be a JSON object")
+            unknown = set(opts) - _LUMO_PROVIDER_KEYS
+            if unknown:
+                raise ValueError(f"provider 'lumo': unknown keys {sorted(unknown)}")
+            register_lumo(registry, **opts)
+        else:
+            raise ValueError(f"unknown provider {name!r}; supported providers: ['lumo']")
+
+
 def load_config(path: str) -> tuple[Registry, dict[str, str]]:
     """Read a JSON router config: (registry, interactive_fallbacks).
 
     Unknown backend keys raise (a typo never silently drops a cap); a
     ``health_url`` becomes the backend's probe, else it is declared up.
+    Optional top-level ``providers`` (e.g. ``["lumo"]``) registers built-in
+    cloud providers such as Proton Lumo API.
     """
     with open(path, encoding="utf-8") as fh:
         raw = json.load(fh)
@@ -112,6 +150,7 @@ def load_config(path: str) -> tuple[Registry, dict[str, str]]:
         if health_url:
             entry["health_check"] = _http_probe(str(health_url))
         registry.register(Backend(**entry))
+    _register_config_providers(registry, raw.get("providers"))
     return registry, dict(raw.get("interactive_fallbacks") or {})
 
 
@@ -121,6 +160,11 @@ def _build_resolver(args: argparse.Namespace) -> Resolver:
     registry = _demo_registry()
     if getattr(args, "config", None):
         registry, fallbacks = load_config(args.config)
+    if getattr(args, "enable_lumo", False):
+        from .adapters.lumo import register_lumo
+
+        if registry.get("lumo-lite") is None and registry.get("lumo-max") is None:
+            register_lumo(registry)
     policy = ResolutionPolicy(
         cost_weight=getattr(args, "cost_weight", 1.0),
         latency_weight=getattr(args, "latency_weight", 0.0),
@@ -305,11 +349,19 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument("--priority", choices=["user", "agent", "background"], default=None)
     resolve.add_argument("--json", action="store_true")
     resolve.add_argument("--config", help="router config JSON (default: the demo inventory)")
+    resolve.add_argument(
+        "--enable-lumo", action="store_true",
+        help="register Proton Lumo API privacy-tier backends (requires LUMO_API_KEY)",
+    )
     resolve.set_defaults(func=_cmd_resolve)
 
     backends = sub.add_parser("backends", help="show the registry inventory")
     backends.add_argument("--json", action="store_true")
     backends.add_argument("--config", help="router config JSON (default: the demo inventory)")
+    backends.add_argument(
+        "--enable-lumo", action="store_true",
+        help="register Proton Lumo API privacy-tier backends",
+    )
     backends.set_defaults(func=_cmd_backends)
 
     fit = sub.add_parser("fit", help="context-window fit check")
@@ -322,6 +374,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8240)
     serve.add_argument("--config", help="router config JSON (default: the demo inventory)")
+    serve.add_argument(
+        "--enable-lumo", action="store_true",
+        help="register Proton Lumo API privacy-tier backends (requires LUMO_API_KEY)",
+    )
     serve.add_argument(
         "--max-priority", choices=list(PRIORITIES), default="agent",
         help="highest priority a request body may claim (user: a single-user local router)",

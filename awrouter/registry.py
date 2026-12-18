@@ -44,6 +44,15 @@ class Backend:
     #: so stand-in and interactive-fallback choices fall back to liveness.
     #: Appended LAST: a published dataclass never shifts a positional field.
     max_concurrent: int = 0
+    #: Optional provider identifier (e.g. "lumo" for Proton Lumo API).
+    provider: str = ""
+    #: Optional environment variable NAME carrying a Bearer API key (e.g.
+    #: "LUMO_API_KEY"). Never store a raw secret on Backend; only the env name
+    #: lives here so snapshots and logs cannot leak credentials.
+    api_key_env: Optional[str] = None
+    #: Optional non-secret provider metadata (e.g. jurisdiction, zero_training,
+    #: privacy_tier). Must never contain credentials or secret tokens.
+    metadata: dict[str, object] = field(default_factory=dict)
 
     def covers(self, requirement: set[str]) -> bool:
         """True when this backend satisfies every hard requirement."""
@@ -143,19 +152,24 @@ class Registry:
         return self.alive(backend)
 
     def snapshot(self) -> dict:
-        """Serializable inventory for /backends/snapshot."""
-        return {
-            "backends": [
-                {
-                    "id": b.id,
-                    "aliases": b.aliases,
-                    "capabilities": sorted(b.capabilities),
-                    "context_window": b.context_window,
-                    "max_output_tokens": b.max_output_tokens,
-                    "cost_per_1k_input": b.cost_per_1k_input,
-                    "cost_per_1k_output": b.cost_per_1k_output,
-                    "latency_p50_ms": b.latency_p50_ms,
-                }
-                for b in self._by_id.values()
-            ]
-        }
+        """Serializable inventory for /backends/snapshot (never includes secrets)."""
+        entries: list[dict] = []
+        for b in self._by_id.values():
+            item: dict = {
+                "id": b.id,
+                "aliases": b.aliases,
+                "capabilities": sorted(b.capabilities),
+                "context_window": b.context_window,
+                "max_output_tokens": b.max_output_tokens,
+                "cost_per_1k_input": b.cost_per_1k_input,
+                "cost_per_1k_output": b.cost_per_1k_output,
+                "latency_p50_ms": b.latency_p50_ms,
+            }
+            if b.provider:
+                item["provider"] = b.provider
+            if b.api_key_env:
+                item["api_key_env"] = b.api_key_env
+            if b.metadata:
+                item["metadata"] = dict(b.metadata)
+            entries.append(item)
+        return {"backends": entries}

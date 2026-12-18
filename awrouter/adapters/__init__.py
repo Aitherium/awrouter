@@ -9,4 +9,30 @@ case for a platform it should not know exists.
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from .lumo import (
+    LUMO_API_KEY_ENV,
+    LUMO_BASE_URL,
+    LUMO_MODELS,
+    LUMO_PROVIDER_ID,
+    discover_lumo_backends,
+    from_models_response,
+    lumo_auth_headers,
+    lumo_backends,
+    lumo_health_probe,
+    lumo_model_spec,
+    register_lumo,
+)
+
+__all__: list[str] = [
+    "LUMO_API_KEY_ENV",
+    "LUMO_BASE_URL",
+    "LUMO_MODELS",
+    "LUMO_PROVIDER_ID",
+    "discover_lumo_backends",
+    "from_models_response",
+    "lumo_auth_headers",
+    "lumo_backends",
+    "lumo_health_probe",
+    "lumo_model_spec",
+    "register_lumo",
+]

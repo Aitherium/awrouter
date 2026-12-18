@@ -11,6 +11,15 @@ scheduler plane (queues, budgets, heartbeat) belongs to whoever consumes this
 package, not to it.
 """
 
+from .adapters.lumo import (
+    LUMO_API_KEY_ENV,
+    LUMO_BASE_URL,
+    LUMO_MODELS,
+    LUMO_PROVIDER_ID,
+    lumo_backends,
+    lumo_model_spec,
+    register_lumo,
+)
 from .cognitive import (
     BRICK_ALIASES,
     COGNITIVE_BRICK_IDS,
@@ -49,6 +58,10 @@ __all__ = [
     "Backend",
     "COGNITIVE_BRICKS",
     "COGNITIVE_BRICK_IDS",
+    "LUMO_API_KEY_ENV",
+    "LUMO_BASE_URL",
+    "LUMO_MODELS",
+    "LUMO_PROVIDER_ID",
     "LoadTracker",
     "ModelSpec",
     "Registry",
@@ -61,12 +74,15 @@ __all__ = [
     "fit_context",
     "is_retryable",
     "lane_state",
+    "lumo_backends",
+    "lumo_model_spec",
     "order_candidates",
     "parse_fallbacks",
     "parse_standins",
     "pressure_band",
     "pressure_with_hysteresis",
     "probe_cognitive_stack",
+    "register_lumo",
     "route_marker",
     "stream_completion",
     "verify_imagined_futures",
