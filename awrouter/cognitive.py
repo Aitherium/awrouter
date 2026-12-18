@@ -130,3 +130,61 @@ def attach_cognitive_route_hints(
         enriched["wm_cvar_score"] = round(float(cvar_score), 6)
         enriched["wm_risk_elevated"] = float(cvar_score) < -0.25
     return enriched
+
+
+def verify_imagined_futures(
+    goal: str,
+    candidates: list[dict[str, Any]],
+    *,
+    cwd: str = ".",
+    allow_shell_probes: bool = True,
+    enable_neurons: bool = True,
+) -> dict[str, Any]:
+    """Delegate real-time imagined future testing to ``awmodel`` (in-process or CLI)."""
+    try:
+        from awmodel import FutureVerifier  # type: ignore[import-not-found]
+
+        verifier = FutureVerifier(
+            cwd=cwd,
+            allow_shell_probes=allow_shell_probes,
+            enable_neurons=enable_neurons,
+        )
+        return verifier.verify_futures_sync(goal, candidates).to_dict()
+    except ImportError as exc:
+        logger.debug("awmodel import unavailable in awrouter, falling back to CLI: %s", exc)
+
+    import subprocess
+
+    exe = shutil.which("awmodel")
+    if not exe:
+        return {"ok": False, "error": "awmodel>=0.2.0 not installed"}
+    cmd = [
+        exe,
+        "verify",
+        "--goal",
+        goal,
+        "--candidates-json",
+        json.dumps(candidates),
+        "--cwd",
+        cwd,
+        "--json",
+    ]
+    if not allow_shell_probes:
+        cmd.append("--no-shell")
+    if not enable_neurons:
+        cmd.append("--no-neurons")
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+        if proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+        return {"ok": False, "error": proc.stderr.strip() or f"exit={proc.returncode}"}
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
