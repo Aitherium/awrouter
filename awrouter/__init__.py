@@ -11,6 +11,11 @@ scheduler plane (queues, budgets, heartbeat) belongs to whoever consumes this
 package, not to it.
 """
 
+from .cognitive import (
+    COGNITIVE_BRICK_IDS,
+    attach_cognitive_route_hints,
+    probe_cognitive_stack,
+)
 from .failover import (
     LoadTracker,
     Reservation,
@@ -38,6 +43,7 @@ from .wire import stream_completion
 
 __all__ = [
     "Backend",
+    "COGNITIVE_BRICK_IDS",
     "LoadTracker",
     "ModelSpec",
     "Registry",
@@ -46,6 +52,7 @@ __all__ = [
     "ResolutionPolicy",
     "Resolver",
     "TierMap",
+    "attach_cognitive_route_hints",
     "fit_context",
     "is_retryable",
     "lane_state",
@@ -54,6 +61,7 @@ __all__ = [
     "parse_standins",
     "pressure_band",
     "pressure_with_hysteresis",
+    "probe_cognitive_stack",
     "route_marker",
     "stream_completion",
 ]

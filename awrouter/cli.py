@@ -376,6 +376,24 @@ def _cmd_self_test() -> int:
     return 0
 
 
+def _cmd_bricks(args: argparse.Namespace) -> int:
+    from .cognitive import probe_cognitive_stack
+
+    report = probe_cognitive_stack(probe_planes=not getattr(args, "no_planes", False))
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"awrouter cognitive stack: {report['ready_count']}/{report['total_count']} ready")
+        for bid, info in report["bricks"].items():
+            mark = "OK  " if info["ready"] else "MISS"
+            ver = f" v{info['version']}" if info.get("version") else ""
+            print(f"  [{mark}] {bid:10s}{ver}")
+        wm = report.get("world_model_fast")
+        if isinstance(wm, dict):
+            print(f"  world_model_fast: {'UP' if wm.get('ok') else 'DOWN'} ({wm.get('url', '')})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="awrouter", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -420,6 +438,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     selftest = sub.add_parser("self-test", help="prove the refusals can fire")
     selftest.set_defaults(func=lambda _args: _cmd_self_test())
+
+    bricks = sub.add_parser(
+        "bricks", help="inspect 7-brick cognitive stack, awneuron, awmodel, awengine & MicroSec"
+    )
+    bricks.add_argument("--json", action="store_true")
+    bricks.add_argument("--no-planes", action="store_true")
+    bricks.set_defaults(func=_cmd_bricks)
     return parser
 
 
