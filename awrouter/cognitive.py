@@ -326,13 +326,13 @@ def verify_imagined_futures(
 
     try:
         from opencopilot.bricks import verify_futures  # type: ignore[import-not-found]
-
-        return verify_futures(
-            candidates,
-            goal=goal,
-            cwd=cwd,
-            allow_shell_probes=allow_shell_probes,
-            enable_neurons=enable_neurons,
-        )
-    except Exception:  # noqa: BLE001
+    except ImportError:
         return {"ok": False, "error": "awmodel>=0.2.0 not installed"}
+
+    return verify_futures(
+        goal,
+        candidates,
+        cwd=cwd,
+        allow_shell_probes=allow_shell_probes,
+        enable_neurons=enable_neurons,
+    )

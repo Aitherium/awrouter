@@ -225,11 +225,22 @@ def alternate_scheme_url(url: str) -> Optional[str]:
     return None
 
 
+def normalize_router_base_url(url: str) -> str:
+    """Normalize a router base URL by stripping trailing slashes and a bare ``/v1`` suffix."""
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.path.rstrip("/").lower() == "/v1":
+        cleaned = urllib.parse.urlunparse(parsed._replace(path="")).rstrip("/")
+    return cleaned
+
+
 def _configured_base_url(base_url: Optional[str] = None) -> str:
     if base_url and base_url.strip():
-        return base_url.strip().rstrip("/")
+        return normalize_router_base_url(base_url)
     for env_key in ("AWROUTER_URL", "AITHER_ROUTER_URL", "AITHER_MICROSCHEDULER_URL"):
-        val = (os.environ.get(env_key) or "").strip().rstrip("/")
+        val = normalize_router_base_url(os.environ.get(env_key) or "")
         if val:
             return val
     return DEFAULT_MICROSCHEDULER_BASE_URL
@@ -401,6 +412,7 @@ def from_snapshot(
     failover then only ever selects a backend the snapshot itself reported
     healthy.
     """
+    normalized_base = normalize_router_base_url(microscheduler_base_url) or DEFAULT_MICROSCHEDULER_BASE_URL
     backends: list[Backend] = []
     raw = snapshot.get("backends") if isinstance(snapshot, dict) else None
     if not isinstance(raw, dict):
@@ -423,7 +435,7 @@ def from_snapshot(
         backends.append(
             Backend(
                 id=name,
-                base_url=microscheduler_base_url,
+                base_url=normalized_base,
                 aliases=aliases,
                 #: Every snapshot backend answers /v1/chat/completions --
                 #: that is the one thing this endpoint is known to serve.

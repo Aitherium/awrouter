@@ -375,7 +375,8 @@ def test_serve_response_carries_route(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(uvicorn, "run", lambda app, **_k: captured.setdefault("app", app))
     assert cli.main(["serve"]) == 0
     resp = TestClient(captured["app"]).post(
-        "/v1/chat/completions", json={"model": "quick-model", "priority": "user"}
+        "/v1/chat/completions",
+        json={"model": "quick-model", "priority": "user", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert resp.json()["aither_route"] == {
         "requested": "quick-model", "served_by": "quick-model", "cross_model": False,
@@ -413,7 +414,10 @@ def test_serve_refusal_carries_route_and_attempted(
         "requested": "gemma", "served_by": "", "cross_model": False, "refused": True,
         "attempted": "pool-model", "reason": "standin",
     }
-    plain = client.post("/v1/chat/completions", json={"model": "nope"})  # type: ignore[attr-defined]
+    plain = client.post(
+        "/v1/chat/completions",
+        json={"model": "nope", "messages": [{"role": "user", "content": "hi"}]},
+    )  # type: ignore[attr-defined]
     assert plain.status_code == 503
     assert "attempted" not in plain.json()["aither_route"]
 
@@ -460,7 +464,9 @@ def test_serve_forward_busy_lane_takes_fallback(
     }))
     client = _serve_app(monkeypatch, "--config", str(cfg), "--forward", "--max-priority", "user")
     holder = threading.Thread(target=lambda: client.post(  # type: ignore[attr-defined]
-        "/v1/chat/completions", json={"model": "pool-model", "hold": True}))
+        "/v1/chat/completions",
+        json={"model": "pool-model", "hold": True, "messages": [{"role": "user", "content": "hold"}]},
+    ))
     holder.start()
     for _ in range(100):
         if sent:
@@ -468,7 +474,7 @@ def test_serve_forward_busy_lane_takes_fallback(
         gate.wait(0.05)
     try:
         resp = client.post("/v1/chat/completions",  # type: ignore[attr-defined]
-                           json={"model": "pool-model", "priority": "user"})
+                           json={"model": "pool-model", "priority": "user", "messages": [{"role": "user", "content": "hi"}]})
     finally:
         gate.set()
         holder.join(5)

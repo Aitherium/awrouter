@@ -8,6 +8,7 @@ dependencies.
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from typing import Any, Callable, Iterator, Optional
 
@@ -64,6 +65,43 @@ _STANDALONE_PRESETS: list[dict[str, Any]] = [
         "max_task_usd": 3.50,
     },
 ]
+
+_STANDALONE_PRESET_IDS: frozenset[str] = frozenset(p["id"] for p in _STANDALONE_PRESETS)
+
+
+def _parse_anthropic_int(
+    val: Any,
+    name: str,
+    *,
+    min_value: Optional[int] = None,
+    max_value: Optional[int] = None,
+) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer")
+    if min_value is not None and val < min_value:
+        raise ValueError(f"{name} must be >= {min_value}")
+    if max_value is not None and val > max_value:
+        raise ValueError(f"{name} must be <= {max_value}")
+    return val
+
+
+def _parse_anthropic_float(
+    val: Any,
+    name: str,
+    *,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be a finite number")
+    if min_value is not None and fval < min_value:
+        raise ValueError(f"{name} must be >= {min_value}")
+    if max_value is not None and fval > max_value:
+        raise ValueError(f"{name} must be <= {max_value}")
+    return fval
 
 
 def effective_priority(asked: Optional[str], ceiling: str) -> str:
@@ -207,24 +245,37 @@ def _anthropic_to_openai_payload(body: dict[str, Any], target_model: str) -> dic
         else:
             messages.append({"role": role, "content": _anthropic_text_of(content)})
 
+    raw_stream = body.get("stream")
+    if raw_stream is not None and not isinstance(raw_stream, bool):
+        raise ValueError("stream must be a boolean")
+
     oai: dict[str, Any] = {
         "model": target_model,
         "messages": messages or [{"role": "user", "content": ""}],
-        "stream": bool(body.get("stream", False)),
+        "stream": bool(raw_stream) if raw_stream is not None else False,
     }
     if body.get("max_tokens") is not None:
-        oai["max_tokens"] = max(1, int(body["max_tokens"]))
+        oai["max_tokens"] = _parse_anthropic_int(body["max_tokens"], "max_tokens", min_value=1)
     if body.get("temperature") is not None:
-        oai["temperature"] = float(body["temperature"])
+        oai["temperature"] = _parse_anthropic_float(
+            body["temperature"], "temperature", min_value=0.0, max_value=2.0
+        )
     if body.get("top_p") is not None:
-        oai["top_p"] = float(body["top_p"])
-    if body.get("stop_sequences"):
-        oai["stop"] = list(body["stop_sequences"])
+        oai["top_p"] = _parse_anthropic_float(body["top_p"], "top_p", min_value=0.0, max_value=1.0)
+    if "stop_sequences" in body and body["stop_sequences"] is not None:
+        stop_seq = body["stop_sequences"]
+        if not isinstance(stop_seq, list) or not all(isinstance(s, str) for s in stop_seq):
+            raise ValueError("stop_sequences must be a list of strings")
+        if stop_seq:
+            oai["stop"] = list(stop_seq)
     if body.get("priority") is not None:
         oai["priority"] = body["priority"]
 
+    raw_tools = body.get("tools")
+    if raw_tools is not None and not isinstance(raw_tools, list):
+        raise ValueError("tools must be a list of tool objects")
     oai_tools: list[dict[str, Any]] = []
-    for t in body.get("tools") or []:
+    for t in raw_tools or []:
         if not isinstance(t, dict) or not t.get("name"):
             continue
         oai_tools.append(
@@ -535,18 +586,46 @@ def _build_standalone_fusion_router(resolver: Resolver) -> Any:
             return JSONResponse(status_code=400, content={"error": f"Invalid JSON: {exc}"})
         if not isinstance(body, dict):
             return JSONResponse(status_code=422, content={"error": "Body must be a JSON object"})
-        for k in (
-            "preset",
-            "allow_cloud_egress",
-            "daily_cap_usd",
+        updates: dict[str, Any] = {}
+        if "preset" in body and body["preset"] is not None:
+            raw_preset = body["preset"]
+            if not isinstance(raw_preset, str) or raw_preset.strip().lower() not in _STANDALONE_PRESET_IDS:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "error": f"preset must be one of {sorted(_STANDALONE_PRESET_IDS)}"
+                    },
+                )
+            updates["preset"] = raw_preset.strip().lower()
+        if "allow_cloud_egress" in body and body["allow_cloud_egress"] is not None:
+            if not isinstance(body["allow_cloud_egress"], bool):
+                return JSONResponse(
+                    status_code=422,
+                    content={"error": "allow_cloud_egress must be a boolean"},
+                )
+            updates["allow_cloud_egress"] = body["allow_cloud_egress"]
+        if "daily_cap_usd" in body and body["daily_cap_usd"] is not None:
+            try:
+                updates["daily_cap_usd"] = _parse_anthropic_float(
+                    body["daily_cap_usd"], "daily_cap_usd", min_value=0.0
+                )
+            except ValueError as exc:
+                return JSONResponse(status_code=422, content={"error": str(exc)})
+        for str_field in (
             "tier0_architect_model",
             "tier0_fast_model",
             "tier1_builder_model",
             "tier2_closer_model",
         ):
-            if k in body:
-                policy_state[k] = body[k]
-        if policy_state.get("preset") == "sovereign" and "allow_cloud_egress" not in body:
+            if str_field in body and body[str_field] is not None:
+                if not isinstance(body[str_field], str) or not body[str_field].strip():
+                    return JSONResponse(
+                        status_code=422,
+                        content={"error": f"{str_field} must be a non-empty string"},
+                    )
+                updates[str_field] = body[str_field]
+        policy_state.update(updates)
+        if policy_state.get("preset") == "sovereign" and "allow_cloud_egress" not in updates:
             policy_state["allow_cloud_egress"] = False
         return {"ok": True, "policy": dict(policy_state), "standalone": True}
 
@@ -693,6 +772,18 @@ def build_app(
                 400, "Request body must be a JSON object", "invalid_request", route_marker("", "")
             )
         model_id = str(body.get("model", ""))
+        raw_messages = body.get("messages")
+        if (
+            not isinstance(raw_messages, list)
+            or not raw_messages
+            or not all(isinstance(m, dict) for m in raw_messages)
+        ):
+            return refused(
+                400,
+                "messages must be a non-empty list of message objects",
+                "invalid_request",
+                route_marker(model_id, ""),
+            )
         try:
             priority = effective_priority(body.get("priority"), max_priority)
         except ValueError as exc:
@@ -769,7 +860,10 @@ def build_app(
                     target_model = backend.aliases[0]
                     break
 
-        oai_payload = _anthropic_to_openai_payload(body, target_model=target_model)
+        try:
+            oai_payload = _anthropic_to_openai_payload(body, target_model=target_model)
+        except (ValueError, TypeError) as exc:
+            return anthropic_error(400, str(exc))
         try:
             priority = effective_priority(oai_payload.get("priority"), max_priority)
         except ValueError as exc:
@@ -865,6 +959,10 @@ def build_app(
             return anthropic_error(400, f"Invalid JSON body: {exc}")
         if not isinstance(body, dict):
             return anthropic_error(400, "Request body must be a JSON object")
+        if body.get("messages") is not None and not isinstance(body.get("messages"), list):
+            return anthropic_error(400, "messages must be a list")
+        if body.get("tools") is not None and not isinstance(body.get("tools"), list):
+            return anthropic_error(400, "tools must be a list")
         return {"input_tokens": _estimate_anthropic_tokens(body)}
 
     # PEP 563 makes `Request` a string under `from __future__ import annotations`.
